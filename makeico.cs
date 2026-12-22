@@ -34,7 +34,7 @@ class MakeIco {
     static void ConvertWebPToIco(string webpPath, string icoPath) {
         var uri = new Uri(webpPath, UriKind.Absolute);
         var decoder = BitmapDecoder.Create(uri, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
-        if (decoder.Frames.Count == 0) throw new Exception("Nenhum frame no WebP");
+        if (decoder.Frames.Count == 0) throw new Exception("Nenhum frame na imagem");
         var frame = decoder.Frames[0];
 
         // Ensure 32bpp BGRA (with alpha)
