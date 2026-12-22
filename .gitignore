@@ -1,0 +1,19 @@
+# Build artifacts
+out/
+makeico.exe
+makeico.cs
+*.res
+*.ico
+*.pdb
+obj/
+bin/
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+Desktop.ini
