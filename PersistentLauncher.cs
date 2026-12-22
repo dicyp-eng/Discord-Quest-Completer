@@ -1,0 +1,451 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using System.Web.Script.Serialization;
+
+/// <summary>
+/// Discord Quest Completer - Auto-completes Discord Quests by spoofing game executables.
+/// Clones itself into a fake_games directory structure and launches as a ghost window
+/// with the game title so Discord's passive process scanner registers playtime.
+/// </summary>
+public class IconButton : Button {
+    public string Glyph { get; }
+    public Color IconColor = Color.White;
+
+    public IconButton(string glyph) {
+        Glyph = glyph;
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        BackColor = Color.Transparent;
+        ForeColor = Color.White;
+        Cursor = Cursors.Hand;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        var rect = ClientRectangle;
+        int cx = rect.Width / 2;
+        int cy = rect.Height / 2;
+        int s = Math.Min(rect.Width, rect.Height) / 3;
+        Color c = Enabled ? IconColor : Color.Gray;
+        using (var pen = new Pen(c, 2.5f)) {
+            pen.StartCap = pen.EndCap = LineCap.Round;
+            pen.LineJoin = LineJoin.Round;
+            if (Glyph == "play") {
+                g.DrawLine(pen, cx - s, cy - s, cx + s * 0.6f, cy);
+                g.DrawLine(pen, cx + s * 0.6f, cy, cx - s, cy + s);
+            }
+            else if (Glyph == "stop") {
+                g.FillRectangle(new SolidBrush(c), cx - s * 0.7f, cy - s * 0.7f, s * 1.4f, s * 1.4f);
+            }
+            else if (Glyph == "trash") {
+                int top = cy - s;
+                int bottom = cy + s;
+                g.DrawLine(pen, cx - s, top, cx + s, top);
+                g.DrawLine(pen, cx, top - s * 0.3f, cx, top);
+                g.DrawLine(pen, cx - s * 0.5f, top, cx + s * 0.5f, top);
+                g.DrawLine(pen, cx - s * 0.7f, top, cx - s * 0.7f, bottom);
+                g.DrawLine(pen, cx + s * 0.7f, top, cx + s * 0.7f, bottom);
+                g.DrawLine(pen, cx - s * 0.7f, bottom, cx + s * 0.7f, bottom);
+            }
+            else if (Glyph == "moon") {
+                float rad = s * 0.9f;
+                g.DrawArc(pen, cx - rad, cy - rad, rad * 2, rad * 2, 40, 280);
+                g.DrawArc(pen, cx - rad * 0.2f, cy - rad * 0.6f, rad * 1.3f, rad * 1.3f, 140, 260);
+            }
+            else if (Glyph == "plus") {
+                g.DrawLine(pen, cx - s * 0.8f, cy, cx + s * 0.8f, cy);
+                g.DrawLine(pen, cx, cy - s * 0.8f, cx, cy + s * 0.8f);
+            }
+        }
+    }
+}
+
+public class QuestLauncher : Form {
+    private ListBox gameListBox;
+    private TextBox searchBox;
+    private TextBox newGameNameBox;
+    private TextBox newExeNameBox;
+    private IconButton startButton;
+    private IconButton stopButton;
+    private IconButton deleteButton;
+    private IconButton addButton;
+    private IconButton themeButton;
+    private Label statusLabel;
+    private Label exeLabel;
+    private ToolTip toolTip;
+    private Process spawnedProcess;
+    private string activeFakeDir;
+    private bool isDark = false;
+
+    // Configs stored in %AppData%\DiscordQuestCompleter
+    private static readonly string DataDir =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DiscordQuestCompleter");
+    private static readonly string ConfigPath = Path.Combine(DataDir, "games.json");
+    private static readonly string ThemePath = Path.Combine(DataDir, "theme.txt");
+    private static readonly string LegacyConfigPath =
+        Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "games.json");
+    private static readonly string LegacyThemePath =
+        Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "theme.txt");
+
+    private Dictionary<string, string> allGames;
+
+    // Theme palette
+    private static readonly Color DarkBack = Color.FromArgb(24, 26, 34);
+    private static readonly Color DarkPanel = Color.FromArgb(38, 41, 55);
+    private static readonly Color DarkText = Color.FromArgb(235, 238, 245);
+    private static readonly Color LightText = Color.FromArgb(20, 20, 20);
+
+    public QuestLauncher() {
+        LoadGames();
+        isDark = LoadTheme();
+
+        this.Text = "Discord Quest Completer";
+        this.ClientSize = new Size(500, 570);
+        this.FormBorderStyle = FormBorderStyle.FixedSingle;
+        this.MaximizeBox = false;
+        this.StartPosition = FormStartPosition.CenterScreen;
+        // Increase all fonts by 2pt (controls inherit form font)
+        this.Font = new Font(this.Font.FontFamily, this.Font.Size + 2);
+        // Apply form icon from embedded .exe icon (taskbar, Alt+Tab, titlebar)
+        try { this.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+        int M = 20, W = 460;
+
+        // Search
+        Label searchLabel = new Label { Text = "Buscar jogo", Location = new Point(M, 18), Width = 120 };
+        searchBox = new TextBox { Location = new Point(M, 40), Width = W };
+        searchBox.TextChanged += (s, e) => UpdateList();
+
+        // Game list
+        gameListBox = new ListBox { Location = new Point(M, 70), Width = W, Height = 210 };
+        gameListBox.SelectedIndexChanged += UpdateExeLabel;
+
+        // Executable used by emulator
+        Label exeCaption = new Label { Text = "Executável usado no emulador", Location = new Point(M, 298), Width = 220 };
+        exeLabel = new Label {
+            Text = "—",
+            Location = new Point(M, 320),
+            Width = W,
+            Height = 26,
+            Font = new Font(this.Font, FontStyle.Bold),
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+
+        // Action buttons (icon-only)
+        startButton = new IconButton("play") { Location = new Point(M, 362), Width = 140, Height = 44 };
+        startButton.Click += StartMission;
+
+        stopButton = new IconButton("stop") { Location = new Point(M + 160, 362), Width = 140, Height = 44, Enabled = false };
+        stopButton.Click += StopMission;
+
+        deleteButton = new IconButton("trash") { Location = new Point(M + 320, 362), Width = 140, Height = 44 };
+        deleteButton.Click += DeleteGame;
+
+        // Add game
+        Label addLabel = new Label { Text = "Adicionar jogo (Nome do jogo | Executável)", Location = new Point(M, 422), Width = 300 };
+        newGameNameBox = new TextBox { Location = new Point(M, 444), Width = 240, Text = "Nome do jogo", Tag = "Nome do jogo" };
+        newExeNameBox = new TextBox { Location = new Point(M + 248, 444), Width = 172, Text = "jogo.exe", Tag = "jogo.exe" };
+        addButton = new IconButton("plus") { Location = new Point(M + 432, 442), Width = 28, Height = 28 };
+        addButton.Click += AddGame;
+
+        // Status
+        statusLabel = new Label {
+            Text = "Status: Pronto",
+            Location = new Point(M, 490),
+            Width = W,
+            Height = 24,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true
+        };
+
+        // Theme toggle
+        themeButton = new IconButton("moon") { Location = new Point(M, 524), Width = 40, Height = 28 };
+        themeButton.Click += ToggleTheme;
+
+        this.Controls.AddRange(new Control[] { searchLabel, searchBox, gameListBox, exeCaption, exeLabel,
+            startButton, stopButton, deleteButton, addLabel, newGameNameBox, newExeNameBox, addButton,
+            statusLabel, themeButton });
+
+        ApplyTheme();
+        UpdateList();
+        this.FormClosing += FormClosingHandler;
+
+        toolTip = new ToolTip();
+        toolTip.SetToolTip(startButton, "Iniciar emulação (Play)");
+        toolTip.SetToolTip(stopButton, "Parar emulação (Stop)");
+        toolTip.SetToolTip(deleteButton, "Excluir jogo selecionado");
+        toolTip.SetToolTip(addButton, "Adicionar novo jogo");
+        toolTip.SetToolTip(themeButton, "Alternar tema claro/escuro");
+    }
+
+    private string RealText(TextBox tb) {
+        return tb.Text == (string)tb.Tag ? "" : tb.Text.Trim();
+    }
+
+    private void AddGame(object sender, EventArgs e) {
+        string name = RealText(newGameNameBox);
+        string exe = RealText(newExeNameBox);
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(exe)) {
+            MessageBox.Show("Preencha o nome do jogo e o executável.", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            exe += ".exe";
+        if (allGames.ContainsKey(name)) {
+            MessageBox.Show("Já existe um jogo com este nome.", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        allGames[name] = exe;
+        if (SaveGames()) {
+            newGameNameBox.Text = (string)newGameNameBox.Tag;
+            newExeNameBox.Text = (string)newExeNameBox.Tag;
+            UpdateList();
+            statusLabel.Text = "Status: Jogo adicionado — " + name;
+        }
+    }
+
+    private void DeleteGame(object sender, EventArgs e) {
+        if (gameListBox.SelectedItem == null) return;
+        string name = (string)gameListBox.SelectedItem;
+        if (MessageBox.Show("Excluir \"" + name + "\" da lista?", "Confirmar", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        allGames.Remove(name);
+        if (SaveGames()) UpdateList();
+    }
+
+    private void UpdateExeLabel(object sender, EventArgs e) {
+        if (gameListBox.SelectedItem == null) { exeLabel.Text = "—"; return; }
+        string name = (string)gameListBox.SelectedItem;
+        exeLabel.Text = allGames.TryGetValue(name, out string exe) ? exe : "—";
+    }
+
+    private void UpdateList() {
+        string filter = searchBox.Text.ToLowerInvariant();
+        int selectedIdx = gameListBox.SelectedIndex;
+        string selectedName = gameListBox.SelectedItem as string;
+
+        gameListBox.BeginUpdate();
+        gameListBox.Items.Clear();
+        foreach (var kv in allGames.OrderBy(k => k.Key)) {
+            if (string.IsNullOrEmpty(filter) || kv.Key.ToLowerInvariant().Contains(filter))
+                gameListBox.Items.Add(kv.Key);
+        }
+        gameListBox.EndUpdate();
+
+        // Restore selection if possible
+        if (!string.IsNullOrEmpty(selectedName) && gameListBox.Items.Contains(selectedName))
+            gameListBox.SelectedItem = selectedName;
+        else if (selectedIdx >= 0 && selectedIdx < gameListBox.Items.Count)
+            gameListBox.SelectedIndex = selectedIdx;
+        else if (gameListBox.Items.Count > 0)
+            gameListBox.SelectedIndex = 0;
+    }
+
+    private void StartMission(object sender, EventArgs e) {
+        if (gameListBox.SelectedItem == null) return;
+        string gameName = (string)gameListBox.SelectedItem;
+        if (!allGames.TryGetValue(gameName, out string exeName)) return;
+
+        string safeName = SanitizeFolderName(gameName);
+        activeFakeDir = Path.Combine(DataDir, "fake_games", safeName);
+        string targetExe = Path.Combine(activeFakeDir, exeName);
+
+        try {
+            if (Directory.Exists(activeFakeDir)) Directory.Delete(activeFakeDir, true);
+            Directory.CreateDirectory(activeFakeDir);
+            File.Copy(Application.ExecutablePath, targetExe, true);
+
+            var psi = new System.Diagnostics.ProcessStartInfo {
+                FileName = targetExe,
+                Arguments = "--ghost \"" + safeName + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            spawnedProcess = System.Diagnostics.Process.Start(psi);
+            if (spawnedProcess == null) throw new Exception("Falha ao iniciar processo.");
+
+            startButton.Enabled = false;
+            stopButton.Enabled = true;
+            statusLabel.Text = "Status: Emulando " + gameName + " (" + exeName + ")";
+        }
+        catch (Exception ex) {
+            MessageBox.Show("Erro ao iniciar emulação:\n" + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            TryDeleteDir(activeFakeDir, 3);
+            startButton.Enabled = true;
+            stopButton.Enabled = false;
+        }
+    }
+
+    private void StopMission(object sender, EventArgs e) {
+        KillSpawned();
+        var dir = activeFakeDir;
+        new System.Threading.Thread(() => TryDeleteDir(dir, 5)).Start();
+        BeginInvoke(new Action(() => {
+            startButton.Enabled = true;
+            stopButton.Enabled = false;
+            statusLabel.Text = "Status: Emulação parada — pasta fake_games removida";
+        }));
+    }
+
+    private void KillSpawned() {
+        if (spawnedProcess != null) {
+            try { if (!spawnedProcess.HasExited) spawnedProcess.Kill(); }
+            catch { }
+            spawnedProcess = null;
+        }
+        activeFakeDir = null;
+    }
+
+    private void FormClosingHandler(object sender, FormClosingEventArgs e) {
+        if (spawnedProcess != null && !spawnedProcess.HasExited) {
+            if (MessageBox.Show("Uma emulação está rodando. Parar e fechar?", "Confirmar",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) {
+                e.Cancel = true; return;
+            }
+            KillSpawned();
+        }
+        TryDeleteDir(Path.Combine(DataDir, "fake_games"), 5);
+    }
+
+    private static void TryDeleteDir(string dir, int retries) {
+        for (int i = 0; i < retries; i++) {
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); return; }
+            catch { System.Threading.Thread.Sleep(300); }
+        }
+    }
+
+    private string SanitizeFolderName(string name) {
+        foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+        return name;
+    }
+
+    private void ToggleTheme(object sender, EventArgs e) {
+        isDark = !isDark;
+        SaveTheme();
+        ApplyTheme();
+    }
+
+    private void ApplyTheme() {
+        Color back = isDark ? DarkBack : SystemColors.Control;
+        Color panel = isDark ? DarkPanel : Color.White;
+        Color text = isDark ? DarkText : LightText;
+        Color disabled = isDark ? Color.FromArgb(120, 120, 140) : SystemColors.GrayText;
+
+        this.BackColor = back;
+        foreach (Control c in this.Controls) {
+            if (c is Label) { c.ForeColor = text; c.BackColor = back; }
+            else if (c is TextBox) { c.BackColor = panel; c.ForeColor = text; }
+            else if (c is ListBox) { c.BackColor = panel; c.ForeColor = text; }
+            else if (c is IconButton ib) {
+                ib.IconColor = isDark ? Color.White : LightText;
+                ib.BackColor = isDark ? Color.FromArgb(60, 65, 85) : Color.FromArgb(230, 230, 230);
+                ib.FlatAppearance.MouseOverBackColor = isDark ? Color.FromArgb(80, 85, 105) : Color.FromArgb(210, 210, 210);
+            }
+        }
+        statusLabel.ForeColor = text;
+        exeLabel.ForeColor = text;
+        themeButton.Glyph = isDark ? "moon" : "sun"; // placeholder, we don't have "sun" glyph
+        themeButton.Invalidate();
+    }
+
+    private bool LoadTheme() {
+        try { return File.Exists(ThemePath) && File.ReadAllText(ThemePath).Trim() == "dark"; } catch { return false; }
+    }
+    private void SaveTheme() { try { Directory.CreateDirectory(DataDir); File.WriteAllText(ThemePath, isDark ? "dark" : "light"); } catch { } }
+
+    private void LoadGames() {
+        MigrateLegacyConfig();
+        if (File.Exists(ConfigPath)) {
+            try {
+                string json = File.ReadAllText(ConfigPath);
+                allGames = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(json);
+            } catch { allGames = new Dictionary<string, string>(); }
+        } else {
+            allGames = new Dictionary<string, string>();
+        }
+        // Embedded default games (23 real Discord Quest titles)
+        if (allGames.Count == 0) {
+            var defaults = DefaultGamesJson();
+            foreach (var kv in defaults) allGames[kv.Key] = kv.Value;
+            SaveGames();
+        }
+    }
+
+    private void MigrateLegacyConfig() {
+        if (File.Exists(LegacyConfigPath) && !File.Exists(ConfigPath)) {
+            try { Directory.CreateDirectory(DataDir); File.Move(LegacyConfigPath, ConfigPath); } catch { }
+        }
+        if (File.Exists(LegacyThemePath) && !File.Exists(ThemePath)) {
+            try { File.Move(LegacyThemePath, ThemePath); } catch { }
+        }
+    }
+
+    private bool SaveGames() {
+        try { Directory.CreateDirectory(DataDir); File.WriteAllText(ConfigPath, new JavaScriptSerializer().Serialize(allGames)); return true; }
+        catch (Exception ex) { MessageBox.Show("Erro ao salvar: " + ex.Message); return false; }
+    }
+
+    private Dictionary<string, string> DefaultGamesJson() {
+        return new Dictionary<string, string> {
+            { "Among Us", "Among Us.exe" },
+            { "Apex Legends", "r5apex.exe" },
+            { "Baldur's Gate 3", "bg3.exe" },
+            { "Dead by Daylight", "DeadByDaylight.exe" },
+            { "Destiny 2", "destiny2.exe" },
+            { "Dota 2", "dota2.exe" },
+            { "Elden Ring", "eldenring.exe" },
+            { "Fall Guys", "FallGuys_client.exe" },
+            { "Fortnite", "FortniteClient-Win64-Shipping.exe" },
+            { "Genshin Impact", "GenshinImpact.exe" },
+            { "Hades", "Hades.exe" },
+            { "League of Legends", "League of Legends.exe" },
+            { "Minecraft", "Minecraft.Windows.exe" },
+            { "Phasmophobia", "Phasmophobia.exe" },
+            { "Rocket League", "RocketLeague.exe" },
+            { "Stardew Valley", "Stardew Valley.exe" },
+            { "Terraria", "Terraria.exe" },
+            { "The Finals", "TheFinals.exe" },
+            { "Valheim", "valheim.exe" },
+            { "Valorant", "VALORANT-Win64-Shipping.exe" },
+            { "Vampire Survivors", "VampireSurvivors.exe" },
+            { "Warframe", "Warframe.x64.exe" },
+            { "Wizard of Legend", "WizardOfLegend.exe" }
+        };
+    }
+
+    [STAThread]
+    static void Main(string[] args) {
+        if (args.Length >= 2 && args[0] == "--ghost") RunGhostWindow(args[1]);
+        else {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new QuestLauncher());
+        }
+    }
+
+    static void RunGhostWindow(string title) {
+        Form ghost = new Form {
+            Text = title,
+            BackColor = Color.Black,
+            Size = new Size(800, 600)
+        };
+        try { ghost.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        ghost.Controls.Add(new Label {
+            Text = "Emulando: " + title,
+            ForeColor = Color.White,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter
+        });
+        Application.Run(ghost);
+    }
+}

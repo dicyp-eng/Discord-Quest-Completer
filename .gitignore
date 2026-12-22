@@ -1,16 +1,13 @@
-# Build artifacts
+# Build output
 out/
-makeico.exe
-makeico.cs
-*.res
+*.exe
 *.ico
-*.pdb
-obj/
-bin/
+
+# User data (runtime)
+%AppData%\DiscordQuestCompleter/
 
 # IDE
 .vs/
-.vscode/
 *.user
 *.suo
 
