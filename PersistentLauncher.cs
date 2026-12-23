@@ -93,8 +93,82 @@ public class IconButton : Button {
     }
 }
 
+/// <summary>
+/// Owner-drawn ListBox with a green flash + slide-in animation when a new item is added.
+/// </summary>
+public class GameListBox : ListBox {
+    private System.Windows.Forms.Timer flashTimer;
+    private int flashIndex = -1;
+    private int flashStep;
+    private const int FlashSteps = 28; // ~450ms at 16ms tick
+
+    public GameListBox() {
+        DrawMode = DrawMode.OwnerDrawFixed;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+
+    /// <summary> Selects and animates the named item (green flash + slight slide into place). </summary>
+    public void StartAddAnimation(string name) {
+        if (string.IsNullOrEmpty(name)) return;
+        flashIndex = -1;
+        for (int k = 0; k < Items.Count; k++) {
+            if (Items[k].ToString() == name) { flashIndex = k; break; }
+        }
+        if (flashIndex < 0) return;
+        SelectedIndex = flashIndex;
+        TopIndex = Math.Max(0, flashIndex - 1); // scrolls the new item into view
+        if (flashTimer != null) { flashTimer.Stop(); flashTimer.Dispose(); flashTimer = null; }
+        flashStep = 0;
+        flashTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        flashTimer.Tick += (s, ev) => {
+            flashStep++;
+            if (flashStep >= FlashSteps || flashIndex < 0 || flashIndex >= Items.Count) {
+                flashIndex = -1;
+                flashStep = 0;
+                flashTimer.Stop();
+                flashTimer.Dispose();
+                flashTimer = null;
+                Invalidate();
+                return;
+            }
+            Invalidate();
+        };
+        flashTimer.Start();
+        Invalidate();
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e) {
+        int i = e.Index;
+        if (i < 0 || i >= Items.Count) return;
+        bool flashing = (i == flashIndex && flashStep > 0);
+        float t = flashing ? (float)flashStep / FlashSteps : 0f;
+        float eased = 1f - (1f - t) * (1f - t); // easeOutQuad
+
+        // Slide: item starts a few px below and settles into place
+        int off = flashing ? (int)(6f * (1f - eased) + 0.5f) : 0;
+        Rectangle rr = new Rectangle(e.Bounds.X, e.Bounds.Y + off, e.Bounds.Width, e.Bounds.Height);
+
+        bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
+        Color baseBack = selected ? SystemColors.Highlight : BackColor;
+        Color rowBack = flashing ? LerpColor(Color.FromArgb(255, 96, 200, 128), baseBack, t) : baseBack;
+        using (var b = new SolidBrush(rowBack)) e.Graphics.FillRectangle(b, rr);
+
+        Color text = selected ? SystemColors.HighlightText : ForeColor;
+        TextRenderer.DrawText(e.Graphics, Items[i].ToString(), Font, rr, text,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+
+    private static Color LerpColor(Color a, Color b, float t) {
+        return Color.FromArgb(
+            (int)(a.A + (b.A - a.A) * t + 0.5f),
+            (int)(a.R + (b.R - a.R) * t + 0.5f),
+            (int)(a.G + (b.G - a.G) * t + 0.5f),
+            (int)(a.B + (b.B - a.B) * t + 0.5f));
+    }
+}
+
 public class QuestLauncher : Form {
-    private ListBox gameListBox;
+    private GameListBox gameListBox;
     private TextBox searchBox;
     private TextBox newGameNameBox;
     private TextBox newExeNameBox;
@@ -109,6 +183,9 @@ public class QuestLauncher : Form {
     private Process spawnedProcess;
     private string activeFakeDir;
     private bool isDark = false;
+
+    // Animation
+    private System.Windows.Forms.Timer themeTimer;
 
     // Configs stored in %AppData%\DiscordQuestCompleter
     private static readonly string DataDir =
@@ -137,6 +214,7 @@ public class QuestLauncher : Form {
         this.FormBorderStyle = FormBorderStyle.FixedSingle;
         this.MaximizeBox = false;
         this.StartPosition = FormStartPosition.CenterScreen;
+        this.DoubleBuffered = true;
         // Increase all fonts by 2pt (controls inherit form font)
         this.Font = new Font(this.Font.FontFamily, this.Font.Size + 2);
         // Apply form icon from embedded .exe icon (taskbar, Alt+Tab, titlebar)
@@ -153,7 +231,7 @@ public class QuestLauncher : Form {
         y += 36;
 
         // Game list
-        gameListBox = new ListBox { Location = new Point(M, y), Width = W, Height = 210, IntegralHeight = false };
+        gameListBox = new GameListBox { Location = new Point(M, y), Width = W, Height = 210, IntegralHeight = false };
         gameListBox.SelectedIndexChanged += UpdateExeLabel;
         y += 226;
 
@@ -280,6 +358,7 @@ public class QuestLauncher : Form {
             newGameNameBox.Text = (string)newGameNameBox.Tag;
             newExeNameBox.Text = (string)newExeNameBox.Tag;
             UpdateList();
+            gameListBox.StartAddAnimation(name);
             statusLabel.Text = "Status: Jogo adicionado — " + name;
         }
     }
@@ -421,7 +500,7 @@ public class QuestLauncher : Form {
     private void ToggleTheme(object sender, EventArgs e) {
         isDark = !isDark;
         SaveTheme();
-        ApplyTheme();
+        AnimateTheme();
     }
 
     private void ApplyTheme() {
@@ -446,6 +525,86 @@ public class QuestLauncher : Form {
         exeLabel.ForeColor = text;
         themeButton.Glyph = isDark ? "moon" : "sun";
         themeButton.Invalidate();
+    }
+
+    private void AnimateTheme() {
+        if (themeTimer != null) { themeTimer.Stop(); themeTimer.Dispose(); themeTimer = null; }
+        var fromBack = this.BackColor;
+        var fromText = statusLabel.ForeColor;
+        var fromIcon = Color.White;
+        var fromBtn = Color.FromArgb(230, 230, 230);
+        var fromBtnHover = Color.FromArgb(210, 210, 210);
+        var fromPanel = Color.White;
+        var panelCtl = this.Controls.OfType<ListBox>().FirstOrDefault();
+        if (panelCtl != null) fromPanel = panelCtl.BackColor;
+        foreach (Control c in this.Controls) {
+            if (c is IconButton) {
+                var ib = (IconButton)c;
+                fromBtn = ib.BackColor;
+                fromBtnHover = ib.FlatAppearance.MouseOverBackColor;
+                fromIcon = ib.IconColor;
+                break;
+            }
+        }
+        var toBack = isDark ? DarkBack : SystemColors.Control;
+        var toPanel = isDark ? DarkPanel : Color.White;
+        var toText = isDark ? DarkText : LightText;
+        var toBtn = isDark ? Color.FromArgb(60, 65, 85) : Color.FromArgb(230, 230, 230);
+        var toBtnHover = isDark ? Color.FromArgb(80, 85, 105) : Color.FromArgb(210, 210, 210);
+        var toIcon = isDark ? Color.White : LightText;
+
+        int total = 18;
+        themeTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        int i = 0;
+        themeTimer.Tick += (s, ev) => {
+            i++;
+            float t = (float)i / total;
+            float e = 1f - (1f - t) * (1f - t); // easeOutQuad
+            this.BackColor = LerpColor(fromBack, toBack, e);
+            foreach (Control c in this.Controls) {
+                if (c is Label) {
+                    Label l = (Label)c;
+                    l.ForeColor = LerpColor(fromText, toText, e);
+                    l.BackColor = LerpColor(fromBack, toBack, e);
+                }
+                else if (c is TextBox) {
+                    TextBox tbox = (TextBox)c;
+                    tbox.BackColor = LerpColor(fromPanel, toPanel, e);
+                    tbox.ForeColor = LerpColor(fromText, toText, e);
+                }
+                else if (c is ListBox) {
+                    ListBox lb = (ListBox)c;
+                    lb.BackColor = LerpColor(fromPanel, toPanel, e);
+                    lb.ForeColor = LerpColor(fromText, toText, e);
+                }
+                else if (c is IconButton) {
+                    IconButton ib = (IconButton)c;
+                    ib.IconColor = LerpColor(fromIcon, toIcon, e);
+                    ib.BackColor = LerpColor(fromBtn, toBtn, e);
+                    ib.FlatAppearance.MouseOverBackColor = LerpColor(fromBtnHover, toBtnHover, e);
+                    ib.Invalidate();
+                }
+            }
+            statusLabel.ForeColor = LerpColor(fromText, toText, e);
+            exeLabel.ForeColor = LerpColor(fromText, toText, e);
+            if (i >= total) {
+                themeTimer.Stop();
+                themeTimer.Dispose();
+                themeTimer = null;
+                themeButton.Glyph = isDark ? "moon" : "sun";
+                themeButton.Invalidate();
+                ApplyTheme(); // snap to exact target colors
+            }
+        };
+        themeTimer.Start();
+    }
+
+    private static Color LerpColor(Color a, Color b, float t) {
+        return Color.FromArgb(
+            (int)(a.A + (b.A - a.A) * t + 0.5f),
+            (int)(a.R + (b.R - a.R) * t + 0.5f),
+            (int)(a.G + (b.G - a.G) * t + 0.5f),
+            (int)(a.B + (b.B - a.B) * t + 0.5f));
     }
 
     private bool LoadTheme() {
