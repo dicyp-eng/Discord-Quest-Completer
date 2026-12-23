@@ -264,8 +264,6 @@ public class QuestLauncher : Form {
             MessageBox.Show("Nome do executável inválido. Use apenas letras, números, . _ - e termine com .exe", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            exe += ".exe";
         if (allGames.ContainsKey(name)) {
             MessageBox.Show("Já existe um jogo com este nome.", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -351,7 +349,7 @@ public class QuestLauncher : Form {
         }
         catch (Exception ex) {
             MessageBox.Show("Erro ao iniciar emulação:\n" + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            TryDeleteDir(activeFakeDir, 3);
+            new System.Threading.Thread(() => TryDeleteDir(activeFakeDir, 3)).Start();
             startButton.Enabled = true;
             stopButton.Enabled = false;
         }
@@ -462,7 +460,6 @@ public class QuestLauncher : Form {
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(exe)) continue;
                         exe = Path.GetFileName(exe);
                         if (!System.Text.RegularExpressions.Regex.IsMatch(exe, @"^[A-Za-z0-9._-]+\.exe$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
-                        if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) exe += ".exe";
                         allGames[name] = exe;
                     }
                 }

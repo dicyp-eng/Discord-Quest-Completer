@@ -3,6 +3,9 @@ out/
 *.exe
 *.ico
 
+# Exception: source icon asset (build.ps1 requires it at repo root)
+!icone.webp
+
 # User data (runtime)
 %AppData%\DiscordQuestCompleter/
 
