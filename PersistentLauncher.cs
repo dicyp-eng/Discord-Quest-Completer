@@ -576,6 +576,7 @@ public class QuestLauncher : Form {
                     ListBox lb = (ListBox)c;
                     lb.BackColor = LerpColor(fromPanel, toPanel, e);
                     lb.ForeColor = LerpColor(fromText, toText, e);
+                    lb.Invalidate(); // owner-drawn: forces items to repaint with new colors
                 }
                 else if (c is IconButton) {
                     IconButton ib = (IconButton)c;
