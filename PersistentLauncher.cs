@@ -242,7 +242,6 @@ public class QuestLauncher : Form {
     private TextBox searchBox;
     private TextBox newGameNameBox;
     private TextBox newExeNameBox;
-    private TextBox newDurationBox;
     private IconButton startButton;
     private IconButton stopButton;
     private IconButton deleteButton;
@@ -255,11 +254,6 @@ public class QuestLauncher : Form {
     private Process spawnedProcess;
     private string activeFakeDir;
     private bool isDark = false;
-
-    // Emulation timer
-    private System.Windows.Forms.Timer clockTimer;
-    private DateTime missionStart;
-    private int missionTargetMinutes; // 0 = no target
 
     // Animation
     private System.Windows.Forms.Timer themeTimer;
@@ -306,7 +300,6 @@ public class QuestLauncher : Form {
         searchBox = new TextBox { Location = new Point(M, y), Width = W, Height = 28 };
         searchBox.TextChanged += (s, e) => {
             UpdateList();
-            if (gameListBox.Items.Count > 0) gameListBox.SelectedIndex = 0;
         };
         y += 36;
 
@@ -342,7 +335,7 @@ public class QuestLauncher : Form {
         y += 54;
 
         // Add game
-        Label addLabel = new Label { Text = "Adicionar jogo (Nome | Executável | Duração min)", Location = new Point(M, y), Width = 360, Height = 24 };
+        Label addLabel = new Label { Text = "Adicionar jogo (Nome | Executável)", Location = new Point(M, y), Width = 300, Height = 24 };
         y += 28;
         newGameNameBox = new TextBox { Location = new Point(M, y), Width = 170, Height = 28, Text = "Nome do jogo", Tag = "Nome do jogo" };
         newGameNameBox.Enter += (s, e) => { if (newGameNameBox.Text == (string)newGameNameBox.Tag) newGameNameBox.Text = ""; };
@@ -351,11 +344,7 @@ public class QuestLauncher : Form {
         newExeNameBox = new TextBox { Location = new Point(M + 180, y), Width = 130, Height = 28, Text = "jogo.exe", Tag = "jogo.exe" };
         newExeNameBox.Enter += (s, e) => { if (newExeNameBox.Text == (string)newExeNameBox.Tag) newExeNameBox.Text = ""; };
         newExeNameBox.Leave += (s, e) => { if (string.IsNullOrWhiteSpace(newExeNameBox.Text)) newExeNameBox.Text = (string)newExeNameBox.Tag; };
-
-        newDurationBox = new TextBox { Location = new Point(M + 320, y), Width = 70, Height = 28, Text = "0", Tag = "0" };
-        newDurationBox.Enter += (s, e) => { if (newDurationBox.Text == (string)newDurationBox.Tag) newDurationBox.Text = ""; };
-        newDurationBox.Leave += (s, e) => { if (string.IsNullOrWhiteSpace(newDurationBox.Text)) newDurationBox.Text = (string)newDurationBox.Tag; };
-        addButton = new IconButton("plus") { Location = new Point(M + 400, y - 1), Width = 30, Height = 30 };
+        addButton = new IconButton("plus") { Location = new Point(M + 320, y - 1), Width = 30, Height = 30 };
         addButton.Click += AddGame;
         y += 40;
 
@@ -383,7 +372,7 @@ public class QuestLauncher : Form {
         toolTip.SetToolTip(githubButton, "Ver perfil no GitHub");
 
         this.Controls.AddRange(new Control[] { searchLabel, searchBox, gameListBox, exeCaption, exeLabel,
-            startButton, stopButton, deleteButton, addLabel, newGameNameBox, newExeNameBox, newDurationBox, addButton,
+            startButton, stopButton, deleteButton, addLabel, newGameNameBox, newExeNameBox, addButton,
             statusLabel, themeButton, githubButton });
 
         ApplyTheme();
@@ -443,9 +432,6 @@ public class QuestLauncher : Form {
     private void AddGame(object sender, EventArgs e) {
         string name = RealText(newGameNameBox);
         string exe = RealText(newExeNameBox);
-        string durStr = RealText(newDurationBox);
-        int duration = 0;
-        int.TryParse(durStr, out duration);
 
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(exe)) {
             MessageBox.Show("Preencha o nome do jogo e o executável.", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -461,11 +447,10 @@ public class QuestLauncher : Form {
             MessageBox.Show("Já existe um jogo com este nome.", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        allGames[name] = new GameEntry { Exe = exe, TargetMinutes = duration };
+        allGames[name] = new GameEntry { Exe = exe, TargetMinutes = 0 };
         if (SaveGames()) {
             newGameNameBox.Text = (string)newGameNameBox.Tag;
             newExeNameBox.Text = (string)newExeNameBox.Tag;
-            newDurationBox.Text = (string)newDurationBox.Tag;
             UpdateList();
             gameListBox.StartAddAnimation(name);
             statusLabel.Text = "Status: Jogo adicionado — " + name;
@@ -523,8 +508,6 @@ public class QuestLauncher : Form {
         GameEntry entry;
         if (!allGames.TryGetValue(gameName, out entry)) return;
 
-        missionStart = DateTime.Now;
-        missionTargetMinutes = entry.TargetMinutes;
 
         string safeName = SanitizeFolderName(gameName);
         activeFakeDir = Path.Combine(DataDir, "fake_games", safeName);
@@ -546,11 +529,8 @@ public class QuestLauncher : Form {
 
             startButton.Enabled = false;
             stopButton.Enabled = true;
+            statusLabel.Text = "Status: Emulando " + gameName;
 
-            clockTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-            clockTimer.Tick += ClockTick;
-            clockTimer.Start();
-            UpdateStatusLabel();
         }
         catch (Exception ex) {
             MessageBox.Show("Erro ao iniciar emulação:\n" + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -560,31 +540,9 @@ public class QuestLauncher : Form {
         }
     }
 
-    private void ClockTick(object sender, EventArgs e) {
-        TimeSpan elapsed = DateTime.Now - missionStart;
-        if (missionTargetMinutes > 0 && elapsed.TotalMinutes >= missionTargetMinutes) {
-            StopMission(null, null);
-            statusLabel.Text = "Status: Duração alvo atingida (" + missionTargetMinutes + " min) — emulação encerrada";
-            return;
-        }
-        UpdateStatusLabel();
-    }
-
-    private void UpdateStatusLabel() {
-        TimeSpan elapsed = DateTime.Now - missionStart;
-        string dur = string.Format("{0:D2}:{1:D2}", (int)elapsed.TotalMinutes, elapsed.Seconds);
-        string target = missionTargetMinutes > 0 ? " / " + missionTargetMinutes + ":00" : "";
-        statusLabel.Text = "Status: Emulando " + gameListBox.SelectedItem + " (" + dur + target + ")";
-    }
-
     private void StopMission(object sender, EventArgs e) {
         var dir = activeFakeDir;
         KillSpawned();
-        if (clockTimer != null) {
-            clockTimer.Stop();
-            clockTimer.Dispose();
-            clockTimer = null;
-        }
         if (!string.IsNullOrEmpty(dir)) {
             new System.Threading.Thread(() => TryDeleteDir(dir, 5)).Start();
         }
