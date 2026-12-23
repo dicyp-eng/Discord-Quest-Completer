@@ -47,21 +47,28 @@ public class IconButton : Button {
             pen.StartCap = pen.EndCap = LineCap.Round;
             pen.LineJoin = LineJoin.Round;
             if (Glyph == "play") {
-                g.DrawLine(pen, cx - s, cy - s, cx + s * 0.6f, cy);
-                g.DrawLine(pen, cx + s * 0.6f, cy, cx - s, cy + s);
+                float p = s * 1.1f;
+                g.FillPolygon(new SolidBrush(c), new PointF[] {
+                    new PointF(cx - p * 0.55f, cy - p * 0.6f),
+                    new PointF(cx + p * 0.75f, cy),
+                    new PointF(cx - p * 0.55f, cy + p * 0.6f)
+                });
             }
             else if (Glyph == "stop") {
-                g.FillRectangle(new SolidBrush(c), cx - s * 0.7f, cy - s * 0.7f, s * 1.4f, s * 1.4f);
+                g.FillRectangle(new SolidBrush(c), cx - s * 0.8f, cy - s * 0.8f, s * 1.6f, s * 1.6f);
             }
             else if (Glyph == "trash") {
-                int top = cy - s;
-                int bottom = cy + s;
-                g.DrawLine(pen, cx - s, top, cx + s, top);
-                g.DrawLine(pen, cx, top - s * 0.3f, cx, top);
-                g.DrawLine(pen, cx - s * 0.5f, top, cx + s * 0.5f, top);
-                g.DrawLine(pen, cx - s * 0.7f, top, cx - s * 0.7f, bottom);
-                g.DrawLine(pen, cx + s * 0.7f, top, cx + s * 0.7f, bottom);
-                g.DrawLine(pen, cx - s * 0.7f, bottom, cx + s * 0.7f, bottom);
+                float w = s * 1.1f;
+                // handle + lid
+                g.DrawLine(pen, cx, cy - w, cx, cy - w * 0.72f);
+                g.DrawLine(pen, cx - w * 0.85f, cy - w * 0.72f, cx + w * 0.85f, cy - w * 0.72f);
+                // body
+                g.DrawLine(pen, cx - w * 0.62f, cy - w * 0.72f, cx - w * 0.5f, cy + w * 0.95f);
+                g.DrawLine(pen, cx + w * 0.62f, cy - w * 0.72f, cx + w * 0.5f, cy + w * 0.95f);
+                g.DrawLine(pen, cx - w * 0.5f, cy + w * 0.95f, cx + w * 0.5f, cy + w * 0.95f);
+                // ribs
+                g.DrawLine(pen, cx - w * 0.22f, cy - w * 0.35f, cx - w * 0.18f, cy + w * 0.55f);
+                g.DrawLine(pen, cx + w * 0.22f, cy - w * 0.35f, cx + w * 0.18f, cy + w * 0.55f);
             }
             else if (Glyph == "moon") {
                 float rad = s * 0.9f;
