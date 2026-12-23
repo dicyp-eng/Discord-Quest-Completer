@@ -14,6 +14,21 @@ using System.Web.Script.Serialization;
 /// Clones itself into a fake_games directory structure and launches as a ghost window
 /// with the game title so Discord's passive process scanner registers playtime.
 /// </summary>
+public static class ColorLerp {
+    public static Color Lerp(Color a, Color b, float t) {
+        return Color.FromArgb(
+            (int)(a.A + (b.A - a.A) * t + 0.5f),
+            (int)(a.R + (b.R - a.R) * t + 0.5f),
+            (int)(a.G + (b.G - a.G) * t + 0.5f),
+            (int)(a.B + (b.B - a.B) * t + 0.5f));
+    }
+}
+
+/// <summary> Per-game settings. Public fields so JavaScriptSerializer round-trips them. </summary>
+public class GameEntry {
+    public string Exe;
+    public int TargetMinutes; // 0 = no time limit
+}
 public class IconButton : Button {
     private string _glyph;
     public string Glyph {
@@ -89,6 +104,17 @@ public class IconButton : Button {
                 g.DrawLine(pen, cx - s * 0.8f, cy, cx + s * 0.8f, cy);
                 g.DrawLine(pen, cx, cy - s * 0.8f, cx, cy + s * 0.8f);
             }
+            else if (Glyph == "github") {
+                // GitHub octocat-like icon (simplified)
+                float rad = s * 0.75f;
+                g.DrawEllipse(pen, cx - rad, cy - rad, rad * 2, rad * 2);
+                // ears
+                g.DrawLine(pen, cx - rad * 0.7f, cy - rad * 0.5f, cx - rad * 1.1f, cy - rad * 0.9f);
+                g.DrawLine(pen, cx + rad * 0.7f, cy - rad * 0.5f, cx + rad * 1.1f, cy - rad * 0.9f);
+                // eyes
+                g.FillEllipse(new SolidBrush(c), cx - rad * 0.3f, cy - rad * 0.1f, rad * 0.25f, rad * 0.25f);
+                g.FillEllipse(new SolidBrush(c), cx + rad * 0.1f, cy - rad * 0.1f, rad * 0.25f, rad * 0.25f);
+            }
         }
     }
 }
@@ -101,10 +127,46 @@ public class GameListBox : ListBox {
     private int flashIndex = -1;
     private int flashStep;
     private const int FlashSteps = 28; // ~450ms at 16ms tick
+    private int rowHeight = 21;   // row height set to fit the control font
+    private int textHeight = 13;  // measured text height, for precise vertical centering
+    private static readonly int PadX = 4; // horizontal breathing room so text doesn't hug the edges
 
     public GameListBox() {
+        // Plain owner-draw: adding ControlStyles.UserPaint to a ListBox breaks its
+        // internal item-paint scheduling and made items only draw on click.
         DrawMode = DrawMode.OwnerDrawFixed;
-        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+        // The form scales its font up by +2pt (and on a hi-DPI monitor the text is
+        // physically larger still), so the default ~21px row is too short and the
+        // names of adjacent rows overlap. Size each row to the actual font and
+        // center the text with TextRenderer instead of the native item layout.
+        int h = TextRenderer.MeasureText("AAAAAAAAAA", this.Font).Height; // 10 chars -> at least one line
+        rowHeight = Math.Max(this.Font.Height + 8, h + 6);
+        textHeight = h;
+        ItemHeight = rowHeight; // empty at construction, safe to set here
+    }
+
+    // ItemHeight can only be set while the list is empty.
+    public void RefreshRowHeight() {
+        if (Items.Count > 0) return;
+        ItemHeight = rowHeight;
+    }
+
+    // If the form's font changes later, the rows must follow it.
+    protected override void OnFontChanged(EventArgs e) {
+        base.OnFontChanged(e);
+        int h = TextRenderer.MeasureText("AAAAAAAAAA", this.Font).Height;
+        rowHeight = Math.Max(this.Font.Height + 8, h + 6);
+        textHeight = h;
+        RefreshRowHeight();
+    }
+
+    /// <summary> Forces a full repaint of all visible list items (not just the control frame). </summary>
+    public void RepaintItems() {
+        // No-arg Invalidate() marks the client area and triggers WM_DRAWITEM for every
+        // visible item. Invalidate(true) only repaints the frame, leaving items blank
+        // until clicked (the native ListBox caches its item drawings).
+        Invalidate();
     }
 
     /// <summary> Selects and animates the named item (green flash + slight slide into place). </summary>
@@ -128,14 +190,17 @@ public class GameListBox : ListBox {
                 flashTimer.Stop();
                 flashTimer.Dispose();
                 flashTimer = null;
-                Invalidate();
+                RepaintItems();
                 return;
             }
-            Invalidate();
+            RepaintItems();
         };
         flashTimer.Start();
-        Invalidate();
+        RepaintItems();
     }
+
+    // Force full-item repaint when the selection changes
+    protected override void OnSelectedIndexChanged(System.EventArgs e) { base.OnSelectedIndexChanged(e); RepaintItems(); }
 
     protected override void OnDrawItem(DrawItemEventArgs e) {
         int i = e.Index;
@@ -146,24 +211,29 @@ public class GameListBox : ListBox {
 
         // Slide: item starts a few px below and settles into place
         int off = flashing ? (int)(6f * (1f - eased) + 0.5f) : 0;
+        // Keep the slid row inside its own band: the row above stays untouched
+        int maxOff = Math.Max(0, rowHeight - e.Bounds.Height);
+        if (off > maxOff) off = maxOff;
         Rectangle rr = new Rectangle(e.Bounds.X, e.Bounds.Y + off, e.Bounds.Width, e.Bounds.Height);
 
         bool selected = (e.State & DrawItemState.Selected) == DrawItemState.Selected;
         Color baseBack = selected ? SystemColors.Highlight : BackColor;
-        Color rowBack = flashing ? LerpColor(Color.FromArgb(255, 96, 200, 128), baseBack, t) : baseBack;
+        Color rowBack = flashing ? ColorLerp.Lerp(Color.FromArgb(255, 96, 200, 128), baseBack, t) : baseBack;
         using (var b = new SolidBrush(rowBack)) e.Graphics.FillRectangle(b, rr);
 
         Color text = selected ? SystemColors.HighlightText : ForeColor;
-        TextRenderer.DrawText(e.Graphics, Items[i].ToString(), Font, rr, text,
+        // Exact vertical centering on the measured text height, with side padding
+        // so names don't hug the row edges; clip to this row so glyphs can never
+        // bleed into the neighbor.
+        int th = textHeight;
+        if (th > rr.Height) th = rr.Height;
+        Rectangle tr = new Rectangle(rr.X + PadX, rr.Y + (rr.Height - th) / 2,
+            Math.Max(0, rr.Width - 2 * PadX), th);
+        GraphicsState gs = e.Graphics.Save();
+        e.Graphics.SetClip(rr);
+        TextRenderer.DrawText(e.Graphics, Items[i].ToString(), Font, tr, text,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-    }
-
-    private static Color LerpColor(Color a, Color b, float t) {
-        return Color.FromArgb(
-            (int)(a.A + (b.A - a.A) * t + 0.5f),
-            (int)(a.R + (b.R - a.R) * t + 0.5f),
-            (int)(a.G + (b.G - a.G) * t + 0.5f),
-            (int)(a.B + (b.B - a.B) * t + 0.5f));
+        e.Graphics.Restore(gs);
     }
 }
 
@@ -172,17 +242,24 @@ public class QuestLauncher : Form {
     private TextBox searchBox;
     private TextBox newGameNameBox;
     private TextBox newExeNameBox;
+    private TextBox newDurationBox;
     private IconButton startButton;
     private IconButton stopButton;
     private IconButton deleteButton;
     private IconButton addButton;
     private IconButton themeButton;
+    private IconButton githubButton;
     private Label statusLabel;
     private Label exeLabel;
     private ToolTip toolTip;
     private Process spawnedProcess;
     private string activeFakeDir;
     private bool isDark = false;
+
+    // Emulation timer
+    private System.Windows.Forms.Timer clockTimer;
+    private DateTime missionStart;
+    private int missionTargetMinutes; // 0 = no target
 
     // Animation
     private System.Windows.Forms.Timer themeTimer;
@@ -197,7 +274,7 @@ public class QuestLauncher : Form {
     private static readonly string LegacyThemePath =
         Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "theme.txt");
 
-    private Dictionary<string, string> allGames;
+    private Dictionary<string, GameEntry> allGames;
 
     // Theme palette
     private static readonly Color DarkBack = Color.FromArgb(24, 26, 34);
@@ -210,7 +287,7 @@ public class QuestLauncher : Form {
         isDark = LoadTheme();
 
         this.Text = "Discord Quest Completer";
-        this.ClientSize = new Size(500, 590);
+        this.ClientSize = new Size(500, 620);
         this.FormBorderStyle = FormBorderStyle.FixedSingle;
         this.MaximizeBox = false;
         this.StartPosition = FormStartPosition.CenterScreen;
@@ -227,13 +304,16 @@ public class QuestLauncher : Form {
         Label searchLabel = new Label { Text = "Buscar jogo", Location = new Point(M, y), Width = 120, Height = 24 };
         y += 28;
         searchBox = new TextBox { Location = new Point(M, y), Width = W, Height = 28 };
-        searchBox.TextChanged += (s, e) => UpdateList();
+        searchBox.TextChanged += (s, e) => {
+            UpdateList();
+            if (gameListBox.Items.Count > 0) gameListBox.SelectedIndex = 0;
+        };
         y += 36;
 
         // Game list
-        gameListBox = new GameListBox { Location = new Point(M, y), Width = W, Height = 210, IntegralHeight = false };
+        gameListBox = new GameListBox { Location = new Point(M, y), Width = W, Height = 240, IntegralHeight = false };
         gameListBox.SelectedIndexChanged += UpdateExeLabel;
-        y += 226;
+        y += 256;
 
         // Executable used by emulator
         Label exeCaption = new Label { Text = "Executável usado no emulador", Location = new Point(M, y), Width = 280, Height = 24 };
@@ -262,11 +342,20 @@ public class QuestLauncher : Form {
         y += 54;
 
         // Add game
-        Label addLabel = new Label { Text = "Adicionar jogo (Nome | Executável)", Location = new Point(M, y), Width = 340, Height = 24 };
+        Label addLabel = new Label { Text = "Adicionar jogo (Nome | Executável | Duração min)", Location = new Point(M, y), Width = 360, Height = 24 };
         y += 28;
-        newGameNameBox = new TextBox { Location = new Point(M, y), Width = 220, Height = 28, Text = "Nome do jogo", Tag = "Nome do jogo" };
-        newExeNameBox = new TextBox { Location = new Point(M + 230, y), Width = 170, Height = 28, Text = "jogo.exe", Tag = "jogo.exe" };
-        addButton = new IconButton("plus") { Location = new Point(M + 408, y - 1), Width = 30, Height = 30 };
+        newGameNameBox = new TextBox { Location = new Point(M, y), Width = 170, Height = 28, Text = "Nome do jogo", Tag = "Nome do jogo" };
+        newGameNameBox.Enter += (s, e) => { if (newGameNameBox.Text == (string)newGameNameBox.Tag) newGameNameBox.Text = ""; };
+        newGameNameBox.Leave += (s, e) => { if (string.IsNullOrWhiteSpace(newGameNameBox.Text)) newGameNameBox.Text = (string)newGameNameBox.Tag; };
+
+        newExeNameBox = new TextBox { Location = new Point(M + 180, y), Width = 130, Height = 28, Text = "jogo.exe", Tag = "jogo.exe" };
+        newExeNameBox.Enter += (s, e) => { if (newExeNameBox.Text == (string)newExeNameBox.Tag) newExeNameBox.Text = ""; };
+        newExeNameBox.Leave += (s, e) => { if (string.IsNullOrWhiteSpace(newExeNameBox.Text)) newExeNameBox.Text = (string)newExeNameBox.Tag; };
+
+        newDurationBox = new TextBox { Location = new Point(M + 320, y), Width = 70, Height = 28, Text = "0", Tag = "0" };
+        newDurationBox.Enter += (s, e) => { if (newDurationBox.Text == (string)newDurationBox.Tag) newDurationBox.Text = ""; };
+        newDurationBox.Leave += (s, e) => { if (string.IsNullOrWhiteSpace(newDurationBox.Text)) newDurationBox.Text = (string)newDurationBox.Tag; };
+        addButton = new IconButton("plus") { Location = new Point(M + 400, y - 1), Width = 30, Height = 30 };
         addButton.Click += AddGame;
         y += 40;
 
@@ -285,15 +374,22 @@ public class QuestLauncher : Form {
         themeButton = new IconButton("moon") { Location = new Point(M, y), Width = 40, Height = 28 };
         themeButton.Click += ToggleTheme;
 
+        // GitHub button
+        toolTip = new ToolTip();
+        githubButton = new IconButton("github") { Location = new Point(M + W - 40, y), Width = 40, Height = 28 };
+        githubButton.Click += (s, e) => {
+            try { Process.Start("https://github.com/dicyp-eng"); } catch { }
+        };
+        toolTip.SetToolTip(githubButton, "Ver perfil no GitHub");
+
         this.Controls.AddRange(new Control[] { searchLabel, searchBox, gameListBox, exeCaption, exeLabel,
-            startButton, stopButton, deleteButton, addLabel, newGameNameBox, newExeNameBox, addButton,
-            statusLabel, themeButton });
+            startButton, stopButton, deleteButton, addLabel, newGameNameBox, newExeNameBox, newDurationBox, addButton,
+            statusLabel, themeButton, githubButton });
 
         ApplyTheme();
         UpdateList();
         this.FormClosing += FormClosingHandler;
 
-        toolTip = new ToolTip();
         toolTip.SetToolTip(startButton, "Iniciar emulação (Play)");
         toolTip.SetToolTip(stopButton, "Parar emulação (Stop)");
         toolTip.SetToolTip(deleteButton, "Excluir jogo selecionado");
@@ -332,6 +428,14 @@ public class QuestLauncher : Form {
         gameListBox.DoubleClick += (s, e) => { if (startButton.Enabled) StartMission(null, null); };
     }
 
+    // Items are populated before the form handle exists, so the owner-drawn rows never
+    // get their first WM_DRAWITEM until something invalidates them. Force a full
+    // repaint the moment the window appears so the list is not blank on open.
+    protected override void OnShown(System.EventArgs e) {
+        base.OnShown(e);
+        gameListBox.RepaintItems();
+    }
+
     private string RealText(TextBox tb) {
         return tb.Text == (string)tb.Tag ? "" : tb.Text.Trim();
     }
@@ -339,6 +443,10 @@ public class QuestLauncher : Form {
     private void AddGame(object sender, EventArgs e) {
         string name = RealText(newGameNameBox);
         string exe = RealText(newExeNameBox);
+        string durStr = RealText(newDurationBox);
+        int duration = 0;
+        int.TryParse(durStr, out duration);
+
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(exe)) {
             MessageBox.Show("Preencha o nome do jogo e o executável.", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -353,10 +461,11 @@ public class QuestLauncher : Form {
             MessageBox.Show("Já existe um jogo com este nome.", "Erro", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        allGames[name] = exe;
+        allGames[name] = new GameEntry { Exe = exe, TargetMinutes = duration };
         if (SaveGames()) {
             newGameNameBox.Text = (string)newGameNameBox.Tag;
             newExeNameBox.Text = (string)newExeNameBox.Tag;
+            newDurationBox.Text = (string)newDurationBox.Tag;
             UpdateList();
             gameListBox.StartAddAnimation(name);
             statusLabel.Text = "Status: Jogo adicionado — " + name;
@@ -374,8 +483,8 @@ public class QuestLauncher : Form {
     private void UpdateExeLabel(object sender, EventArgs e) {
         if (gameListBox.SelectedItem == null) { exeLabel.Text = "—"; return; }
         string name = (string)gameListBox.SelectedItem;
-        string exe;
-        exeLabel.Text = allGames.TryGetValue(name, out exe) ? exe : "—";
+        GameEntry entry;
+        exeLabel.Text = allGames.TryGetValue(name, out entry) ? entry.Exe : "—";
     }
 
     private void UpdateList() {
@@ -386,8 +495,11 @@ public class QuestLauncher : Form {
 
         gameListBox.BeginUpdate();
         gameListBox.Items.Clear();
+        gameListBox.RefreshRowHeight(); // safe now that the list is empty
         foreach (var kv in allGames.OrderBy(k => k.Key)) {
-            if (string.IsNullOrEmpty(filter) || kv.Key.ToLowerInvariant().Contains(filter))
+            if (string.IsNullOrEmpty(filter) ||
+                kv.Key.ToLowerInvariant().Contains(filter) ||
+                kv.Value.Exe.ToLowerInvariant().Contains(filter))
                 gameListBox.Items.Add(kv.Key);
         }
         gameListBox.EndUpdate();
@@ -408,12 +520,15 @@ public class QuestLauncher : Form {
     private void StartMission(object sender, EventArgs e) {
         if (gameListBox.SelectedItem == null) return;
         string gameName = (string)gameListBox.SelectedItem;
-        string exeName;
-        if (!allGames.TryGetValue(gameName, out exeName)) return;
+        GameEntry entry;
+        if (!allGames.TryGetValue(gameName, out entry)) return;
+
+        missionStart = DateTime.Now;
+        missionTargetMinutes = entry.TargetMinutes;
 
         string safeName = SanitizeFolderName(gameName);
         activeFakeDir = Path.Combine(DataDir, "fake_games", safeName);
-        string targetExe = Path.Combine(activeFakeDir, exeName);
+        string targetExe = Path.Combine(activeFakeDir, entry.Exe);
 
         try {
             if (Directory.Exists(activeFakeDir)) Directory.Delete(activeFakeDir, true);
@@ -431,7 +546,11 @@ public class QuestLauncher : Form {
 
             startButton.Enabled = false;
             stopButton.Enabled = true;
-            statusLabel.Text = "Status: Emulando " + gameName + " (" + exeName + ")";
+
+            clockTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+            clockTimer.Tick += ClockTick;
+            clockTimer.Start();
+            UpdateStatusLabel();
         }
         catch (Exception ex) {
             MessageBox.Show("Erro ao iniciar emulação:\n" + ex.Message, "Erro", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -441,9 +560,31 @@ public class QuestLauncher : Form {
         }
     }
 
+    private void ClockTick(object sender, EventArgs e) {
+        TimeSpan elapsed = DateTime.Now - missionStart;
+        if (missionTargetMinutes > 0 && elapsed.TotalMinutes >= missionTargetMinutes) {
+            StopMission(null, null);
+            statusLabel.Text = "Status: Duração alvo atingida (" + missionTargetMinutes + " min) — emulação encerrada";
+            return;
+        }
+        UpdateStatusLabel();
+    }
+
+    private void UpdateStatusLabel() {
+        TimeSpan elapsed = DateTime.Now - missionStart;
+        string dur = string.Format("{0:D2}:{1:D2}", (int)elapsed.TotalMinutes, elapsed.Seconds);
+        string target = missionTargetMinutes > 0 ? " / " + missionTargetMinutes + ":00" : "";
+        statusLabel.Text = "Status: Emulando " + gameListBox.SelectedItem + " (" + dur + target + ")";
+    }
+
     private void StopMission(object sender, EventArgs e) {
         var dir = activeFakeDir;
         KillSpawned();
+        if (clockTimer != null) {
+            clockTimer.Stop();
+            clockTimer.Dispose();
+            clockTimer = null;
+        }
         if (!string.IsNullOrEmpty(dir)) {
             new System.Threading.Thread(() => TryDeleteDir(dir, 5)).Start();
         }
@@ -513,7 +654,12 @@ public class QuestLauncher : Form {
         foreach (Control c in this.Controls) {
             if (c is Label) { c.ForeColor = text; c.BackColor = back; }
             else if (c is TextBox) { c.BackColor = panel; c.ForeColor = text; }
-            else if (c is ListBox) { c.BackColor = panel; c.ForeColor = text; }
+            else if (c is ListBox) {
+                ListBox lb = (ListBox)c;
+                lb.BackColor = panel;
+                lb.ForeColor = text;
+                lb.Invalidate(); // owner-drawn: repaint all items with the new colors
+            }
             else if (c is IconButton) {
                 IconButton ib = (IconButton)c;
                 ib.IconColor = isDark ? Color.White : LightText;
@@ -525,6 +671,7 @@ public class QuestLauncher : Form {
         exeLabel.ForeColor = text;
         themeButton.Glyph = isDark ? "moon" : "sun";
         themeButton.Invalidate();
+        // GitHub button icon is static (octocat), no theme change
     }
 
     private void AnimateTheme() {
@@ -552,6 +699,7 @@ public class QuestLauncher : Form {
         var toBtn = isDark ? Color.FromArgb(60, 65, 85) : Color.FromArgb(230, 230, 230);
         var toBtnHover = isDark ? Color.FromArgb(80, 85, 105) : Color.FromArgb(210, 210, 210);
         var toIcon = isDark ? Color.White : LightText;
+        var toGithubIcon = isDark ? Color.White : LightText; // GitHub button icon color
 
         int total = 18;
         themeTimer = new System.Windows.Forms.Timer { Interval = 16 };
@@ -576,7 +724,7 @@ public class QuestLauncher : Form {
                     ListBox lb = (ListBox)c;
                     lb.BackColor = LerpColor(fromPanel, toPanel, e);
                     lb.ForeColor = LerpColor(fromText, toText, e);
-                    lb.Invalidate(); // owner-drawn: forces items to repaint with new colors
+                    lb.Invalidate(); // owner-drawn: repaint all items with new colors
                 }
                 else if (c is IconButton) {
                     IconButton ib = (IconButton)c;
@@ -618,26 +766,25 @@ public class QuestLauncher : Form {
         if (File.Exists(ConfigPath)) {
             try {
                 string json = File.ReadAllText(ConfigPath);
-                var loaded = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(json);
-                allGames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var loaded = new JavaScriptSerializer().Deserialize<Dictionary<string, GameEntry>>(json);
+                allGames = new Dictionary<string, GameEntry>(StringComparer.OrdinalIgnoreCase);
                 if (loaded != null) {
-                    foreach (KeyValuePair<string, string> kv in loaded) {
+                    foreach (KeyValuePair<string, GameEntry> kv in loaded) {
                         string name = kv.Key != null ? kv.Key.Trim() : "";
-                        string exe = kv.Value != null ? kv.Value.Trim() : "";
-                        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(exe)) continue;
-                        exe = Path.GetFileName(exe);
-                        if (!System.Text.RegularExpressions.Regex.IsMatch(exe, @"^[A-Za-z0-9._-]+\.exe$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
-                        allGames[name] = exe;
+                        GameEntry entry = kv.Value;
+                        if (string.IsNullOrEmpty(name) || entry == null || string.IsNullOrEmpty(entry.Exe)) continue;
+                        entry.Exe = Path.GetFileName(entry.Exe);
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(entry.Exe, @"^[A-Za-z0-9._-]+\.exe$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) continue;
+                        allGames[name] = entry;
                     }
                 }
-            } catch { allGames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
+            } catch { allGames = new Dictionary<string, GameEntry>(StringComparer.OrdinalIgnoreCase); }
         } else {
-            allGames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            allGames = new Dictionary<string, GameEntry>(StringComparer.OrdinalIgnoreCase);
         }
-        // Embedded default games (23 real Discord Quest titles)
         if (allGames.Count == 0) {
             var defaults = DefaultGamesJson();
-            foreach (KeyValuePair<string, string> kv in defaults) allGames[kv.Key] = kv.Value;
+            foreach (var kv in defaults) allGames[kv.Key] = new GameEntry { Exe = kv.Value, TargetMinutes = 0 };
             SaveGames();
         }
     }
@@ -686,11 +833,53 @@ public class QuestLauncher : Form {
 
     [STAThread]
     static void Main(string[] args) {
-        if (args.Length >= 2 && args[0] == "--ghost") RunGhostWindow(args[1]);
-        else {
+        if (args.Length >= 2 && args[0] == "--ghost") {
+            RunGhostWindow(args[1]);
+        } else {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new QuestLauncher());
+
+            // Show UI immediately, cleanup in background to avoid startup delay
+            QuestLauncher mainForm = new QuestLauncher();
+            new System.Threading.Thread(() => {
+                System.Threading.Thread.Sleep(1000); // Wait for UI to show
+                CleanupOrphanedSessions();
+            }).Start();
+
+            Application.Run(mainForm);
+        }
+    }
+
+    private static void CleanupOrphanedSessions() {
+        string fakeRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "DiscordQuestCompleter", "fake_games");
+        if (!Directory.Exists(fakeRoot)) return;
+
+        var myExePath = Application.ExecutablePath;
+        int cleaned = 0;
+        foreach (string dir in Directory.GetDirectories(fakeRoot)) {
+            string exePath = Path.Combine(dir, Path.GetFileName(myExePath));
+            if (File.Exists(exePath)) {
+                // Try to kill any process running from this fake exe
+                foreach (var proc in Process.GetProcesses()) {
+                    try {
+                        string procPath = null;
+                        try { procPath = proc.MainModule.FileName; } catch { }
+                        if (!string.IsNullOrEmpty(procPath) &&
+                            procPath.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) {
+                            proc.Kill();
+                            cleaned++;
+                        }
+                    } catch { /* access denied or process already gone */ }
+                }
+                // Delete the whole game folder
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+        if (cleaned > 0) {
+            // Log cleaned sessions silently to console or status if available
+            Console.WriteLine("Limpou " + cleaned + " sessão(ões) órfã(s).");
         }
     }
 
@@ -701,7 +890,7 @@ public class QuestLauncher : Form {
             Size = new Size(800, 600),
             StartPosition = FormStartPosition.CenterScreen,
             ShowInTaskbar = false,
-            TopMost = true
+            TopMost = false
         };
         try { ghost.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         ghost.Controls.Add(new Label {
