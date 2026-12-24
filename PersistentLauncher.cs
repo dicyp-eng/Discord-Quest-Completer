@@ -344,7 +344,7 @@ public class QuestLauncher : Form {
         newExeNameBox = new TextBox { Location = new Point(M + 180, y), Width = 130, Height = 28, Text = "jogo.exe", Tag = "jogo.exe" };
         newExeNameBox.Enter += (s, e) => { if (newExeNameBox.Text == (string)newExeNameBox.Tag) newExeNameBox.Text = ""; };
         newExeNameBox.Leave += (s, e) => { if (string.IsNullOrWhiteSpace(newExeNameBox.Text)) newExeNameBox.Text = (string)newExeNameBox.Tag; };
-        addButton = new IconButton("plus") { Location = new Point(M + 315, y - 1), Width = 30, Height = 30 };
+        addButton = new IconButton("plus") { Location = new Point(M + 180 + 130 - 30, y - 1), Width = 30, Height = 30 };
         addButton.Click += AddGame;
         y += 40;
 
